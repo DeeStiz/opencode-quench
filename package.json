@@ -1,0 +1,14 @@
+{
+  "name": "opencode-quench",
+  "version": "0.1.0",
+  "description": "Quench model discovery and OpenCode 2 session hooks",
+  "license": "Apache-2.0",
+  "repository": "github:DeeStiz/opencode-quench",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.13"},
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:opencode": "node test/opencode.mjs"
+  }
+}

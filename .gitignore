@@ -1,0 +1,3 @@
+/.qa/
+/test/.run-*
+node_modules/
