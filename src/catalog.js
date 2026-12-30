@@ -52,9 +52,8 @@ export function catalogModels(data, { contextLabel = true } = {}) {
   return models
 }
 
-// Recognize both the original T3 sync format and unprefixed labels.
-// When a provider supplies a separate display name, match that as well.
-function generated(id, name, entry) {
+// Only used on first import of a profile without a management record.
+function legacyGenerated(id, name, entry) {
   if (!isObject(entry?.limit) || !list(entry.capabilities?.reasoning?.effort)) return false
   return [id, name ?? id].some(title => [true, false].some(label =>
     isDeepStrictEqual(entry, model(title, label, entry.limit, entry.capabilities))))
@@ -70,8 +69,30 @@ async function readConfig(path) {
   }
 }
 
+async function stage(path, value) {
+  const temp = path + '.' + randomUUID()
+  const handle = await open(temp, 'wx', 0o600)
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(value, null, 2) + '\n')
+    } finally {
+      await handle.close()
+    }
+    return temp
+  } catch (error) {
+    await unlink(temp)
+    throw error
+  }
+}
+
 export async function syncCatalog(path, { contextLabel = true, fetch = globalThis.fetch, apiKey } = {}) {
   const previous = await readConfig(path)
+  const statePath = path + '.quench-managed.json'
+  const stateText = await readConfig(statePath)
+  const state = stateText === null ? null : JSON.parse(stateText)
+  if (stateText !== null && (state?.version !== 1 || !isObject(state.models))) {
+    throw Error('Invalid Quench catalog management record')
+  }
   const config = JSON.parse(previous ?? '{}')
   if (!isObject(config)) throw Error('Expected an OpenCode configuration object')
   const { providers = {} } = config
@@ -98,9 +119,18 @@ export async function syncCatalog(path, { contextLabel = true, fetch = globalThi
   const { data } = await response.json()
   const models = catalogModels(data, { contextLabel })
   const count = data.length
+  // Store only freshly generated entries. Never copy existing profile fields,
+  // credentials or customized models into the management record.
+  const managed = { version: 1, models: { ...models } }
+  const first = 'quench/' + data[0].id
   const names = new Map(data.map(entry => [entry.id, entry.name]))
   for (const [id, entry] of Object.entries(existing)) {
-    if (!generated(id, names.get(id), entry)) models[id] = entry
+    const owned = state === null ? legacyGenerated(id, names.get(id), entry)
+      : Object.hasOwn(state.models, id) && isDeepStrictEqual(state.models[id], entry)
+    if (!owned) {
+      models[id] = entry
+      delete managed.models[id]
+    }
   }
 
   const provider = {
@@ -115,23 +145,32 @@ export async function syncCatalog(path, { contextLabel = true, fetch = globalThi
   }
   delete provider.discovery
   config.providers = { ...providers, quench: provider }
-  if (previous === null) config.model = 'quench/' + Object.keys(models)[0]
-  if (isDeepStrictEqual(quench, provider)) return { count, changed: false, models }
+  const originalDefault = config.model
+  if (previous === null) {
+    managed.defaultModel = config.model = first
+  } else if (typeof state?.defaultModel === 'string' && state.defaultModel === config.model) {
+    if (!Object.hasOwn(models, config.model.slice('quench/'.length))) config.model = first
+    managed.defaultModel = config.model
+  }
+  const changed = originalDefault !== config.model || !isDeepStrictEqual(quench, provider)
+  const recordChanged = !isDeepStrictEqual(state, managed)
+  if (!changed && !recordChanged) return { count, changed, models }
 
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const temp = path + '.' + randomUUID()
-  const handle = await open(temp, 'wx', 0o600)
+  // Prepare both files before replacing either. A failed discovery or a
+  // concurrent edit must never mark an unsaved catalog as managed.
+  let configTemp, stateTemp
   try {
-    try {
-      await handle.writeFile(JSON.stringify(config, null, 2) + '\n')
-    } finally {
-      await handle.close()
+    if (changed) configTemp = await stage(path, config)
+    if (recordChanged) stateTemp = await stage(statePath, managed)
+    if (await readConfig(statePath) !== stateText || await readConfig(path) !== previous) {
+      throw Error('OpenCode configuration changed during discovery')
     }
-    if (await readConfig(path) !== previous) throw Error('OpenCode configuration changed during discovery')
-    await rename(temp, path)
-  } catch (error) {
-    await unlink(temp)
-    throw error
+    if (configTemp) await rename(configTemp, path)
+    if (stateTemp) await rename(stateTemp, statePath)
+  } finally {
+    if (configTemp) await unlink(configTemp).catch(() => {})
+    if (stateTemp) await unlink(stateTemp).catch(() => {})
   }
-  return { count, changed: true, models }
+  return { count, changed, models }
 }

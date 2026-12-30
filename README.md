@@ -58,10 +58,16 @@ sync. An unavailable server leaves the last catalog on disk.
   `quench-runtime` modules. To undo configuration changes, restore your backup.
   When no sessions use the modules, you can delete the runtime directory.
 
-Sync recognizes generated models by their shape, ID or current display name
-and restores advertised limits on refresh. A custom name or extra fields pin
-the whole entry, including old limits. Check the picker after removing or
-renaming a model. A removed default may need to be selected again.
+Sync keeps a private `opencode.json.quench-managed.json` file beside the config.
+It records only generated model entries and the default selected by the installer.
+An unchanged entry follows server renames, capability updates and removals.
+Editing an entry pins it, including its limits. If an automatically selected
+default disappears, sync picks another available model. A user-selected
+default stays in place. Back up and restore the two files together.
+
+On the first sync of a legacy profile, entries matching the generated format
+and the model ID or current display name are adopted. Check for older aliases
+you want to remove, since a retired alias can look like a custom name.
 
 ## Settings
 

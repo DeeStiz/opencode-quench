@@ -124,3 +124,52 @@ test('catalog errors, alternate endpoints, links and conflicting edits leave the
   assert.equal(await readFile(path, 'utf8'), remote)
   assert.deepEqual((await readdir(join(path, '..'))).filter(name => !name.endsWith('.link')), ['opencode.json'])
 })
+
+test('sync follows a renamed and then retired catalog entry while preserving local edits', async t => {
+  for (const contextLabel of [true, false]) {
+    const path = await file(t)
+    const original = { ...row('Coder'), name: 'Old display name', context_length: 32768 }
+    const renamed = { ...row('Coder'), name: 'New display name', context_length: 65536,
+      reasoning: { supported_efforts: ['low'], default_effort: 'low' } }
+    const custom = { ...original, id: 'Pinned' }
+    const sync = (...rows) => syncCatalog(path, { contextLabel, fetch: fetchRows(...rows) })
+    await sync(original, custom)
+    const config = JSON.parse(await readFile(path))
+    const pinned = config.providers.quench.models.Pinned
+    pinned.name = contextLabel ? '32K · Pinned' : 'Pinned'
+    await writeFile(path, JSON.stringify(config))
+    const updated = await sync(renamed, { ...renamed, id: 'Pinned' })
+    assert.deepEqual(updated.models.Coder, catalogModels([renamed], { contextLabel }).Coder)
+    assert.deepEqual(updated.models.Pinned, pinned)
+    assert.equal((await sync(renamed, { ...renamed, id: 'Pinned' })).changed, false)
+    const removed = await sync(row('Survivor'))
+    assert.equal(removed.models.Coder, undefined)
+    assert.deepEqual(removed.models.Pinned, pinned)
+    assert.equal(JSON.parse(await readFile(path)).model, 'quench/Survivor')
+  }
+})
+
+test('managed entries exclude user data, preserve manual defaults and reject concurrent state edits', async t => {
+  const path = await file(t)
+  const statePath = path + '.quench-managed.json'
+  await syncCatalog(path, { fetch: fetchRows(row('First'), row('Second')) })
+  const config = JSON.parse(await readFile(path))
+  config.model = 'other/selected'
+  config.providers.quench.settings.apiKey = 'test-credential'
+  config.providers.quench.models.Second.body = { hint: 'private' }
+  await writeFile(path, JSON.stringify(config))
+  await syncCatalog(path, { fetch: fetchRows(row('New')) })
+  const current = await readFile(path, 'utf8')
+  const state = JSON.parse(await readFile(statePath))
+  assert.deepEqual(state, { version: 1, models: { ...catalogModels([row('New')]) } })
+  if (process.platform !== 'win32') assert.equal((await stat(statePath)).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(current).model, 'other/selected')
+  assert.deepEqual(JSON.parse(current).providers.quench.models.Second, config.providers.quench.models.Second)
+  await assert.rejects(syncCatalog(path, { fetch: async () => {
+    await writeFile(statePath, '{}')
+    return Response.json({ data: [row('Different')] })
+  } }), /changed during discovery/)
+  assert.equal(await readFile(path, 'utf8'), current)
+  assert.equal(await readFile(statePath, 'utf8'), '{}')
+  await assert.rejects(syncCatalog(path, { fetch: assert.fail }), /management record/)
+})
